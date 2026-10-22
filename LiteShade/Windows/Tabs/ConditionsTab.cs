@@ -21,6 +21,7 @@ internal sealed class ConditionsTab
     private readonly Action _save;
     private Guid? _editingRuleId;
     private bool _scrollToRule;
+    private (ProfileRule Rule, int Index, (InstalledPack Pack, Guid SourceId)[] PackRules)? _deletedRule;
 
     public ConditionsTab(SystemConfiguration config, ProfileService profiles, ContextNames names,
         ProfilePicker picker, Func<Guid> selectedProfile, Action save)
@@ -41,6 +42,7 @@ internal sealed class ConditionsTab
         _fields.Reset();
         _list.Reset();
         _scrollToRule = false;
+        _deletedRule = null;
     }
 
     public void Draw()
@@ -65,6 +67,23 @@ internal sealed class ConditionsTab
             if (ImGui.Button("Use current zone and weather"))
             {
                 AddRule(true);
+            }
+        }
+
+        if (_deletedRule is { } deleted)
+        {
+            ImGui.SameLine();
+            if (ImGui.Button("Undo delete"))
+            {
+                if (_config.Profiles.All(profile => profile.Id != deleted.Rule.ProfileId)) deleted.Rule.Enabled = false;
+                _config.Rules.Insert(Math.Min(deleted.Index, _config.Rules.Count), deleted.Rule);
+                foreach (var (pack, sourceId) in deleted.PackRules) pack.RuleIds[sourceId] = deleted.Rule.Id;
+                _editingRuleId = deleted.Rule.Id;
+                _deletedRule = null;
+                _fields.Reset();
+                _list.Reset();
+                _scrollToRule = true;
+                _save();
             }
         }
 
@@ -119,6 +138,9 @@ internal sealed class ConditionsTab
         ImGui.SameLine();
         if (ImGui.Button("Delete rule"))
         {
+            var packRules = _config.InstalledPacks.SelectMany(pack => pack.RuleIds
+                .Where(pair => pair.Value == editing.Id).Select(pair => (pack, pair.Key))).ToArray();
+            _deletedRule = (editing, index, packRules);
             _config.Rules.Remove(editing);
             _editingRuleId = _config.Rules.ElementAtOrDefault(Math.Min(index, _config.Rules.Count - 1))?.Id;
             _fields.ShowArea = false;

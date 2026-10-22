@@ -3,6 +3,7 @@ using System.Linq;
 using Dalamud.Game.Command;
 using Dalamud.Plugin.Services;
 using LiteShade.Helpers;
+using LiteShade.Configuration;
 using LiteShade.Configuration.Persistence;
 
 namespace LiteShade.Commands;
@@ -15,7 +16,7 @@ internal sealed class CommandHandler : IDisposable
     {
         ICommandManager.Get().AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Open LiteShade. Options: status, profile <name>, auto, toggle.",
+            HelpMessage = "Open LiteShade. Options: status, profile <name>, next, previous, auto, toggle.",
         });
     }
 
@@ -46,6 +47,12 @@ internal sealed class CommandHandler : IDisposable
                 profiles?.SetOverride(null);
                 Print("Profile override cleared.");
                 break;
+            case "next":
+                CycleFavourite(1);
+                break;
+            case "previous":
+                CycleFavourite(-1);
+                break;
             case "profile" when parts.Length == 2:
                 var name = parts[1].Trim();
                 var matches = PluginState.Config.Profiles.Where(profile => profile.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -55,15 +62,34 @@ internal sealed class CommandHandler : IDisposable
                     break;
                 }
 
-                if (profiles?.SetOverride(matches[0].Id) == true)
-                {
-                    Print($"Profile: {matches[0].Name}. Use /liteshade auto to clear the override."
-                        + (PluginState.Config.Enabled ? string.Empty : " LiteShade is disabled."));
-                }
+                UseProfile(matches[0]);
                 break;
             default:
-                Print("Use /liteshade [status | profile <name> | auto | toggle].");
+                Print("Use /liteshade [status | profile <name> | next | previous | auto | toggle].");
                 break;
+        }
+    }
+
+    private static void CycleFavourite(int direction)
+    {
+        var favourites = PluginState.Config.Profiles.Where(profile => PluginState.Config.FavoriteProfiles.Contains(profile.Id)).ToArray();
+        if (favourites.Length == 0)
+        {
+            Print("No favourite profiles. Star a profile first.");
+            return;
+        }
+
+        var current = Array.FindIndex(favourites, profile => profile.Id == PluginState.ProfileService?.Selection.ProfileId);
+        var next = current < 0 ? direction > 0 ? 0 : favourites.Length - 1 : (current + direction + favourites.Length) % favourites.Length;
+        UseProfile(favourites[next]);
+    }
+
+    private static void UseProfile(ColorProfile profile)
+    {
+        if (PluginState.ProfileService?.SetOverride(profile.Id) == true)
+        {
+            Print($"Profile: {profile.Name}. Use /liteshade auto to clear the override."
+                + (PluginState.Config.Enabled ? string.Empty : " LiteShade is disabled."));
         }
     }
 

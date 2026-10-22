@@ -1,5 +1,7 @@
 # 1.0.2.2
 - Allow to select multiple zones and weather per condition rule.
+- Added /liteshade next and previous to cycle favourite profiles.
+- Added undo for the last deleted condition rule.
 
 # 1.0.2.1
 - Added GPose filter intensity with optional filter-only blending.

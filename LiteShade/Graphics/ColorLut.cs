@@ -1,6 +1,5 @@
 using System;
 using System.Numerics;
-using System.Runtime.InteropServices;
 using Dalamud.Hooking;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
@@ -12,8 +11,6 @@ namespace LiteShade.Graphics;
 internal sealed unsafe class ColorLut : IDisposable
 {
     private readonly Hook<PostEffectColorFilterDarkBlend.Delegates.UpdateLut>? _hook;
-    private readonly Experimental.TextureMapDelegate? _map;
-    private readonly Experimental.TextureUnmapDelegate? _unmap;
     private readonly byte[] _bytes = new byte[256];
     private PostEffectManager* _manager;
     private PostEffectColorFilterDarkBlend* _part;
@@ -34,12 +31,8 @@ internal sealed unsafe class ColorLut : IDisposable
 
     public ColorLut()
     {
-        var scanner = ISigScanner.Get();
-        if (!scanner.TryScanText(Experimental.TextureMapSignature, out var map)
-            || !scanner.TryScanText(Experimental.TextureUnmapSignature, out var unmap)) return;
+        if (Texture.MemberFunctionPointers.Map2D == null || Texture.MemberFunctionPointers.Unmap2D == null) return;
 
-        _map = Marshal.GetDelegateForFunctionPointer<Experimental.TextureMapDelegate>(map);
-        _unmap = Marshal.GetDelegateForFunctionPointer<Experimental.TextureUnmapDelegate>(unmap);
         _hook = IGameInteropProvider.Get().HookFromAddress<PostEffectColorFilterDarkBlend.Delegates.UpdateLut>(
             PostEffectColorFilterDarkBlend.MemberFunctionPointers.UpdateLut, UpdateLut);
     }
@@ -108,8 +101,8 @@ internal sealed unsafe class ColorLut : IDisposable
         }
 
         part->LutIndex = index;
-        var mapped = new Experimental.TextureMapResult();
-        _map!(texture, 0, &mapped);
+        var mapped = new TextureMapResult();
+        texture->Map2D(0, &mapped);
         if (mapped.Data == null)
         {
             Error = "Curve upload failed";
@@ -129,7 +122,7 @@ internal sealed unsafe class ColorLut : IDisposable
         }
         finally
         {
-            _unmap!(texture, 0);
+            texture->Unmap2D(0);
         }
     }
 
