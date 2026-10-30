@@ -3,21 +3,25 @@ using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Hooking;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.Game.Object;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
 using FFXIVClientStructs.FFXIV.Client.Graphics.PostEffect;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Render;
-using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
 using FFXIVClientStructs.FFXIV.Common.Math;
 using LiteShade.Configuration;
 using LiteShade.Helpers;
 using LiteShade.Profiles;
-using GameObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
+using CameraManager = FFXIVClientStructs.FFXIV.Client.Game.Control.CameraManager;
 using RenderCamera = FFXIVClientStructs.FFXIV.Client.Graphics.Render.Camera;
+using SceneCameraManager = FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CameraManager;
 
 namespace LiteShade.Graphics;
 
 internal sealed unsafe class DepthOfField : IDisposable
 {
+    private const int SpectatorCameraIndex = 3;
+    private const int AimingCameraIndex = 4;
+
     public readonly record struct Settings(FocusMode Focus, float FocusDistance, float FNumber, PauseOptions Pauses);
 
     private readonly ProfileService _profiles;
@@ -146,6 +150,19 @@ internal sealed unsafe class DepthOfField : IDisposable
             return false;
         }
 
+        var cameras = CameraManager.Instance();
+        if (cameras != null && cameras->ActiveCameraIndex is SpectatorCameraIndex or AimingCameraIndex)
+        {
+            _status = "Paused for this camera";
+            return false;
+        }
+
+        if ((pauses & PauseOptions.FirstPerson) != 0 && IsNormalCamera(cameras, CameraZoomMode.FirstPerson))
+        {
+            _status = "Paused in first person";
+            return false;
+        }
+
         var graphics = GraphicsConfig.Instance();
         if (graphics == null)
         {
@@ -162,18 +179,42 @@ internal sealed unsafe class DepthOfField : IDisposable
         return true;
     }
 
+    private static bool IsNormalCamera(CameraManager* cameras, CameraZoomMode zoomMode)
+    {
+        if (cameras == null || cameras->ActiveCameraIndex != 0)
+        {
+            return false;
+        }
+
+        var camera = cameras->Camera;
+        if (camera == null || camera->ZoomMode != zoomMode)
+        {
+            return false;
+        }
+
+        return !GameMain.IsInGPose() && !GameMain.IsInIdleCam();
+    }
+
     private bool TryGetFocus(Settings settings, RenderCamera* renderCamera, out float distance, out string description)
     {
         distance = settings.FocusDistance;
         description = "Fixed distance";
         ulong? focusTargetId = null;
         var cameras = CameraManager.Instance();
-        if (cameras == null || (uint)cameras->CameraIndex >= cameras->Cameras.Length)
+        var activeCamera = cameras != null && CameraManager.MemberFunctionPointers.GetActiveCamera != null
+            ? cameras->GetActiveCamera() : null;
+        var camera = activeCamera == null ? null : &activeCamera->SceneCamera;
+        if (camera == null || camera->RenderCamera != renderCamera)
         {
-            return false;
+            var sceneCameras = SceneCameraManager.Instance();
+            if (sceneCameras == null || (uint)sceneCameras->CameraIndex >= sceneCameras->Cameras.Length)
+            {
+                return false;
+            }
+
+            camera = sceneCameras->CurrentCamera;
         }
 
-        var camera = cameras->CurrentCamera;
         if (camera == null || renderCamera == null || camera->RenderCamera != renderCamera || renderCamera->IsOrtho)
         {
             return false;
@@ -188,20 +229,33 @@ internal sealed unsafe class DepthOfField : IDisposable
 
         if (settings.Focus != FocusMode.Manual)
         {
-            var hasLookAt = (camera->Flags & 1) != 0;
-            distance = hasLookAt ? -Vector4.Transform(new Vector4(camera->LookAtVector, 1f), renderCamera->ViewMatrix).Z : 5f;
-            if (!float.IsFinite(distance) || distance <= 0)
+            var hasCameraFocus = (camera->Flags & 1) != 0;
+            var cameraFocus = settings.Focus == FocusMode.Target ? "Camera look-at (target unavailable)" : "Camera look-at";
+            distance = hasCameraFocus ? -Vector4.Transform(new Vector4(camera->LookAtVector, 1f), renderCamera->ViewMatrix).Z : 5f;
+            if (IsNormalCamera(cameras, CameraZoomMode.ThirdPerson) && activeCamera == cameras->Camera
+                && camera == &activeCamera->SceneCamera)
             {
-                hasLookAt = false;
+                hasCameraFocus = true;
+                cameraFocus = settings.Focus == FocusMode.Target ? "Camera distance (target unavailable)" : "Camera distance";
+                distance = activeCamera->InterpDistance;
+            }
+
+            if (!float.IsFinite(distance) || distance < 0.5f)
+            {
+                hasCameraFocus = false;
                 distance = 5f;
             }
 
             distance = MathF.Max(distance, 0.5f);
-            description = hasLookAt ? "Camera look-at" : "Camera fallback (5 yalms)";
+            description = hasCameraFocus ? cameraFocus : "Camera fallback (5 yalms)";
 
             if (settings.Focus == FocusMode.Target)
             {
-                description = hasLookAt ? "Camera look-at (target unavailable)" : "Camera fallback (5 yalms, target unavailable)";
+                if (!hasCameraFocus)
+                {
+                    description = "Camera fallback (5 yalms, target unavailable)";
+                }
+
                 var targets = ITargetManager.Get();
                 var target = GameMain.IsInGPose() ? targets.GPoseTarget : targets.Target;
                 if (target != null && target.IsValid())
@@ -209,8 +263,7 @@ internal sealed unsafe class DepthOfField : IDisposable
                     Vector3 center = default;
                     ((GameObject*)target.Address)->GetCenterPosition(&center);
 
-                    var depth = -Vector4.Transform(new Vector4(center, 1f), renderCamera->ViewMatrix).Z;
-                    if (float.IsFinite(depth) && depth > 0)
+                    if (TryGetTargetDepth(center, renderCamera, out var depth))
                     {
                         distance = MathF.Max(depth, 0.5f);
                         focusTargetId = target.GameObjectId;
@@ -234,5 +287,27 @@ internal sealed unsafe class DepthOfField : IDisposable
         var cocFactor = focalLength * focalLength / ((distance - focalLength) * settings.FNumber) * 45000f;
         return device != null && device->Width > 0 && float.IsFinite(distance) && distance > focalLength
             && float.IsFinite(focalLength) && focalLength > 0 && float.IsFinite(cocFactor) && cocFactor > 0;
+    }
+
+    private static bool TryGetTargetDepth(Vector3 center, RenderCamera* camera, out float depth)
+    {
+        var viewCenter = Vector4.Transform(new Vector4(center, 1f), camera->ViewMatrix);
+        depth = -viewCenter.Z;
+        if (!float.IsFinite(depth) || depth <= 0)
+        {
+            return false;
+        }
+
+        viewCenter.W = 1f;
+        var clipCenter = Vector4.Transform(viewCenter, camera->ProjectionMatrix);
+        if (!float.IsFinite(clipCenter.W) || clipCenter.W <= 0)
+        {
+            return false;
+        }
+
+        var insideHorizontalBounds = MathF.Abs(clipCenter.X) <= clipCenter.W;
+        var insideVerticalBounds = MathF.Abs(clipCenter.Y) <= clipCenter.W;
+        var insideDepthRange = clipCenter.Z >= 0 && clipCenter.Z <= clipCenter.W;
+        return insideHorizontalBounds && insideVerticalBounds && insideDepthRange;
     }
 }

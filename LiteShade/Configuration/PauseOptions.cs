@@ -11,4 +11,5 @@ public enum PauseOptions
     IdleCamera = 4,
     Portraits = 8,
     Combat = 16,
+    FirstPerson = 32,
 }

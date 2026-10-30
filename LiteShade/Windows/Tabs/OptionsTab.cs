@@ -69,6 +69,15 @@ internal sealed class OptionsTab
             }
         }
 
+        var dofPauses = _config.GetPauses(Effect.DepthOfField);
+        var firstPerson = (dofPauses & PauseOptions.FirstPerson) != 0;
+        if (ImGui.Checkbox("Pause depth of field in first person", ref firstPerson))
+        {
+            _config.EffectPauses[Effect.DepthOfField] = firstPerson
+                ? dofPauses | PauseOptions.FirstPerson : dofPauses & ~PauseOptions.FirstPerson;
+            _save();
+        }
+
         ImGui.Spacing();
         using var transitionTable = ImRaii.Table("Transition", 2, ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.NoSavedSettings | ImGuiTableFlags.PadOuterX);
         if (!transitionTable) return;

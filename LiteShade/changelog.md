@@ -1,3 +1,9 @@
+# 1.0.2.3
+- Fixed depth of field in Air Force One.
+- Fixed a brief depth of field blur after NPC conversations.
+- Fixed depth of field focusing on targets outside the camera view.
+- Added an option to disable depth of field in first person.
+
 # 1.0.2.2
 - Allow to select multiple zones and weather per condition rule.
 - Added /liteshade next and previous to cycle favourite profiles.
